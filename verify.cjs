@@ -1,0 +1,32 @@
+const vm=require('vm'),fs=require('fs'),assert=require('assert/strict');
+const prod=fs.readFileSync('app-v2.js','utf8');
+const src=prod.replace(/\}\)\(\);\s*$/,'globalThis.test={summary,normalize,mergeData,rec,persist,emptyData,getData:()=>data,setData:v=>data=v};})();');
+const legacy={currency:'EUR',budgets:{'2026-10':2500,'2026-11':3000},expenses:[{id:'a',category:'Groceries',description:'Dummy groceries',amount:42.13,date:'2026-10-15'},{id:'b',category:'Other',description:'Dummy entry',amount:21.25,date:'2026-11-03'}]};
+function env(raw){
+ const els=new Map(),storage=new Map(),events=new Map(),cl=()=>({add(){},remove(){},toggle(){},contains(){return false}});
+ if(raw!==undefined)storage.set('my-budget-pwa-v1',raw);storage.set('budget-dark','1');
+ const get=id=>{if(!els.has(id))els.set(id,{value:'',classList:cl(),style:{},textContent:'',innerHTML:'',onclick:null,addEventListener(){},showModal(){},close(){},hidden:false});return els.get(id)};
+ const window={scrollTo(){},addEventListener:(n,fn)=>events.set(n,fn),dispatchEvent:e=>events.get(e.type)?.(e)};
+ const doc={getElementById:get,body:{classList:cl()},addEventListener(){},querySelectorAll(){return[]},querySelector:s=>get(s)};
+ const ctx=vm.createContext({console,Intl,Date,JSON,Number,Math,Set,Map,Object,Array,String,RegExp,Error,URL,Blob,crypto:require('crypto').webcrypto,document:doc,navigator:{},location:{protocol:'http:',reload(){}},localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},setTimeout,clearTimeout,window,Event:class{constructor(type){this.type=type}},confirm:()=>true});
+ vm.runInContext(src,ctx);return{ctx,storage,els,window};
+}
+const original=JSON.stringify(legacy),ok=env(original),t=ok.ctx.test;
+assert(t);assert.equal(ok.storage.get('my-budget-pwa-v1'),original,'opening must not write legacy data');
+assert.equal(t.rec('2026-10').length,1);assert.equal(t.rec('2026-11').length,1);
+assert.equal(t.summary('2026-10').spent,42.13);assert.equal(t.summary('2026-10').remaining,2457.87);
+assert.equal(t.summary('2026-10').budget,2500);
+assert.deepEqual(JSON.parse(JSON.stringify(ok.window.budgetBackupData().expenses)),legacy.expenses);
+assert.equal(ok.window.budgetBackupData().budgets['2026-11'],3000);
+assert.equal(ok.storage.get('budget-dark'),'1');
+const imported=t.normalize({version:1,month:'2026-12',currency:'EUR',budgets:{'2026-12':1500},expenses:[{id:'c',date:'2026-12-01',amount:10,category:'Other',description:''}]});
+const merged=t.mergeData(t.getData(),imported);
+assert.equal(merged.added,1);assert.equal(merged.result.expenses.length,3);assert.equal(merged.result.budgets['2026-10'],2500);assert.equal(t.mergeData(merged.result,imported).added,0);
+t.setData(merged.result);assert.equal(t.persist(),true);assert.equal(JSON.parse(ok.storage.get('my-budget-pwa-v1')).expenses.length,3);
+const reopened=env(ok.storage.get('my-budget-pwa-v1'));assert.equal(reopened.window.budgetBackupData().expenses.length,3);
+const other=env(original);other.storage.set('my-budget-pwa-v1',JSON.stringify({...legacy,budgets:{'2026-10':5000}}));assert.equal(other.ctx.test.persist(),false);assert.equal(JSON.parse(other.storage.get('my-budget-pwa-v1')).budgets['2026-10'],5000);
+const empty=env();assert.equal(empty.window.budgetBackupData().expenses.length,0);assert.equal(empty.storage.has('my-budget-pwa-v1'),false);
+const corrupt=env('INVALID JSON');assert.equal(corrupt.storage.get('my-budget-pwa-v1'),'INVALID JSON');assert.equal(corrupt.window.budgetBackupData,undefined);assert.equal(corrupt.els.get('recovery').hidden,false);
+assert.throws(()=>t.mergeData(t.getData(),t.normalize({currency:'USD',budgets:{},expenses:[]})),/Валутите/);
+assert.throws(()=>t.normalize({currency:'EUR',budgets:{},expenses:[{id:'c',date:'2026-02-31',amount:1,category:'Other'}]}));
+console.log('PASS: existing 2-month data unchanged on open; preserves IDs, amounts, budgets, appearance; blank on new device; merge no duplicate; reload; corrupt/stale storage fails closed.');
